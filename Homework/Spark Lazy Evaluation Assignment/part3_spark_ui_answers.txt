@@ -1,0 +1,61 @@
+Part 3 - Spark UI
+=================
+
+Quick heads up first: my notebook runs on Databricks *serverless* compute, and serverless
+doesn't have a Spark UI (no localhost:4040 either, that's only for Spark running on your own
+machine). The Databricks replacement is the Query Profile (click "See performance" under the
+cell, then "See query profile"). It shows the same stuff I need: stages, tasks and shuffles.
+So everything below comes from the query profile of the show(5) line in step 7
+(latest run, query id 4f9daabe-ac2f-4a61-be48-bb0ec89fa919). Stage ids change on every rerun.
+
+
+1) How many jobs did the action in step 7 trigger?
+
+Showed up as 1 query run for df5.show(5). Serverless doesn't show a "Jobs" tab, so I can't
+see an exact Spark job count. On a normal cluster with AQE on you'd usually see 1-2 jobs here
+(AQE sometimes runs the shuffle part as its own little job first).
+
+
+2) How many stages, and what's the boundary?
+
+2 stages:
+  - Stage 179: Range -> filter -> select -> withColumn -> partial sum per customer
+  - Stage 181: final sum per customer -> Top K (top 5) -> results
+
+The boundary is the groupBy("customer_id") shuffle (hash partitioning on customer_id).
+
+The surprise: I expected 3 stages because orderBy is also wide. But since show(5) only
+needs 5 rows, Spark was smart and swapped "sort everything + take 5" for a "Top K" step.
+Top K just keeps the 5 biggest, so there's no second shuffle for the sort.
+(The plan does have a tiny "gather the top 5 into one place" step, but AQE skipped it
+because after the groupBy everything was already squeezed into 1 partition.)
+
+So orderBy is still a wide transformation, it just didn't need a shuffle here because of
+the limit. A full sort with no limit, like df5.collect(), would bring the extra shuffle back.
+
+You can see this yourself:
+  - df5.explain()          -> shows the sort shuffle (rangepartitioning), the full sort plan
+  - df5.limit(5).explain() -> shows TopK instead, no sort shuffle
+(This matches what I wrote in the Part 2 comments in the notebook.)
+
+
+3) One stage up close
+
+Stage 181 (the second one):
+  - Tasks: 1
+  - Reads shuffle data? Yes. It read about 101,962 bytes (8 shuffle blocks, one from
+    each task in stage 179) that the first stage wrote out.
+
+For comparison, stage 179 had 8 tasks and doesn't read any shuffle data. It makes the data
+itself with spark.range and *writes* the shuffle output.
+
+
+4) Tasks vs partitions
+
+One task = one partition. Spark runs one task for every partition in a stage.
+  - Stage 179: spark.range made 8 partitions (splits=8), so 8 tasks.
+  - Stage 181: the shuffle wrote 16 partitions, but the data was tiny (~100 KB), so AQE
+    (adaptive query execution) merged them into 1 partition -> 1 task.
+Total: 8 + 1 = 9 tasks, which matches the "9 tasks completed" in the query profile.
+More partitions means more tasks that can run in parallel. Too many tiny ones is just overhead,
+which is why AQE squashed them down.
