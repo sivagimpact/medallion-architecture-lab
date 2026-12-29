@@ -1,0 +1,60 @@
+{
+  "_comment": "Databricks Job definition for Homework 1 pipeline. Import via Jobs UI > Create job > JSON.",
+  "_setup": [
+    "1. Replace CATALOG, SCHEMA, PREFIX with your values.",
+    "2. Replace NOTEBOOK_PATH_PREFIX with the full workspace path to this folder,",
+    "   e.g. /Users/you@example.com/medallion-architecture-lab/Homework/Data Quality for Yahoo Finance bars",
+    "3. Replace CLUSTER_ID or switch to serverless by removing the existing_cluster_id key.",
+    "4. Add yfinance==1.9.0 to your cluster/environment before running."
+  ],
+  "name": "hw1_yahoo_finance_pipeline",
+  "tasks": [
+    {
+      "task_key": "bronze",
+      "description": "Fetch Yahoo Finance bars and write Bronze snapshots.",
+      "notebook_task": {
+        "notebook_path": "NOTEBOOK_PATH_PREFIX/01_bronze",
+        "base_parameters": {
+          "catalog":  "CATALOG",
+          "schema":   "SCHEMA",
+          "prefix":   "PREFIX",
+          "symbols":  "AAPL,MSFT,NVDA",
+          "start":    "2022-01-01",
+          "end":      "2026-12-28"
+        }
+      },
+      "existing_cluster_id": "CLUSTER_ID"
+    },
+    {
+      "task_key": "silver",
+      "description": "Validate Bronze bars; quarantine rejects; merge accepted bars.",
+      "depends_on": [{"task_key": "bronze"}],
+      "notebook_task": {
+        "notebook_path": "NOTEBOOK_PATH_PREFIX/02_silver",
+        "base_parameters": {
+          "catalog":        "CATALOG",
+          "schema":         "SCHEMA",
+          "prefix":         "PREFIX",
+          "batch_id":       "{{tasks.bronze.values.batch_id}}",
+          "inject_bad_bar": "no",
+          "run_storage_lab": "no"
+        }
+      },
+      "existing_cluster_id": "CLUSTER_ID"
+    },
+    {
+      "task_key": "gold",
+      "description": "Build gold_monthly and gold_crossovers from all Silver bars.",
+      "depends_on": [{"task_key": "silver"}],
+      "notebook_task": {
+        "notebook_path": "NOTEBOOK_PATH_PREFIX/03_gold",
+        "base_parameters": {
+          "catalog": "CATALOG",
+          "schema":  "SCHEMA",
+          "prefix":  "PREFIX"
+        }
+      },
+      "existing_cluster_id": "CLUSTER_ID"
+    }
+  ]
+}
